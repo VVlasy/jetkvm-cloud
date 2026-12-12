@@ -3,12 +3,13 @@ name: Dependabot auto-merge
 # Squash-merges a Dependabot PR once every gate workflow below succeeded on its
 # head commit. Grouped major updates (branch name contains "-major") and single
 # PRs that jump a major version are left open for review.
-# Note: a merge made with GITHUB_TOKEN does not start push-triggered workflows,
-# so merging does not deploy anything by itself.
+# A merge made with GITHUB_TOKEN does not start push-triggered workflows, so
+# after merging this dispatches "Build and deploy" (tests again, pushes images,
+# pins their digests in deploy/images.yaml; Fleet rolls them out).
 
 on:
   workflow_run:
-    workflows: ["Dependency CI"]
+    workflows: ["CI"]
     types: [completed]
 
 permissions:
@@ -48,7 +49,7 @@ jobs:
           if [ -n "$from" ] && [ -n "$to" ] && [ "$from" != "$to" ]; then
             echo "Major jump in '$title'; leaving it for review."; exit 0
           fi
-          for wf in "Dependency CI"; do
+          for wf in "CI"; do
             c=$(gh api "repos/$REPO/actions/runs?head_sha=$SHA&event=pull_request&per_page=50" \
               --jq "[.workflow_runs[] | select(.name==\"$wf\")] | sort_by(.created_at) | last | .conclusion // \"missing\"")
             echo "$wf: $c"
@@ -65,4 +66,5 @@ jobs:
           set -euo pipefail
           gh api -X PUT "repos/$REPO/pulls/${{ steps.check.outputs.pr }}/merge" \
             -f merge_method=squash -f sha="$SHA"
+          gh workflow run "Build and deploy" --repo "$REPO" --ref "$BASE"
 

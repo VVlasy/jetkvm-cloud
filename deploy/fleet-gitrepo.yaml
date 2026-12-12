@@ -1,0 +1,15 @@
+# Applied once to the cluster (Rancher "local" cluster, workspace fleet-local):
+#   kubectl apply -f deploy/fleet-gitrepo.yaml
+# Fleet then polls main and upgrades Helm release jetkvm whenever fleet.yaml, the chart,
+# values-vvlasy.yaml or deploy/images.yaml change. The repo is public, so no credentials.
+apiVersion: fleet.cattle.io/v1alpha1
+kind: GitRepo
+metadata:
+  name: jetkvm-cloud
+  namespace: fleet-local
+spec:
+  repo: https://github.com/VVlasy/jetkvm-cloud
+  branch: main
+  paths:
+    - /
+  pollingInterval: 1m
