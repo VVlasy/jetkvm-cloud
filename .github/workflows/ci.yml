@@ -72,7 +72,7 @@ jobs:
           helm lint --strict charts/jetkvm-cloud \
             --set api.secret.COOKIE_SECRET=x --set postgres.auth.password=x
       - name: helm unittest
-        run: helm unittest --color charts/jetkvm-cloud
+        run: helm unittest --color=always charts/jetkvm-cloud
       - name: kubeconform (live values)
         run: |
           set -euo pipefail
