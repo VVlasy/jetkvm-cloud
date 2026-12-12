@@ -4,7 +4,8 @@
 set -eu
 
 placeholder="https://__JETKVM_CLOUD_API__"
-root="/usr/share/nginx/html"
+# Overridable for tests only; the image always serves /usr/share/nginx/html.
+root="${CLOUD_UI_ROOT:-/usr/share/nginx/html}"
 
 if ! grep -rqF "$placeholder" "$root"; then
   # Real URL was baked in at build time; nothing to do.

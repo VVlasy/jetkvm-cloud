@@ -79,8 +79,31 @@ DATABASE_URL: explicit value, else built from the in-chart postgres settings.
 {{- end }}
 
 {{/*
-API image reference
+Image reference "<repository>:<tag>[@<digest>]".
+Usage: {{ include "jetkvm-cloud.image" (dict "image" .Values.api.image "tag" "<tag>" "field" "api.image") }}
+With a digest the runtime pulls exactly that manifest; the tag is kept for readability.
+*/}}
+{{- define "jetkvm-cloud.image" -}}
+{{- $ref := printf "%s:%s" .image.repository (toString .tag) }}
+{{- with .image.digest }}
+{{- if not (regexMatch "^sha256:[a-f0-9]{64}$" .) }}
+{{- fail (printf "%s.digest must look like sha256:<64 hex chars> (got %q)" $.field .) }}
+{{- end }}
+{{- $ref = printf "%s@%s" $ref . }}
+{{- end }}
+{{- $ref }}
+{{- end }}
+
+{{/*
+API image reference (tag defaults to Chart.appVersion)
 */}}
 {{- define "jetkvm-cloud.api.image" -}}
-{{- printf "%s:%s" .Values.api.image.repository (default .Chart.AppVersion .Values.api.image.tag) }}
+{{- include "jetkvm-cloud.image" (dict "image" .Values.api.image "tag" (default .Chart.AppVersion .Values.api.image.tag) "field" "api.image") }}
+{{- end }}
+
+{{/*
+UI image reference
+*/}}
+{{- define "jetkvm-cloud.ui.image" -}}
+{{- include "jetkvm-cloud.image" (dict "image" .Values.ui.image "tag" .Values.ui.image.tag "field" "ui.image") }}
 {{- end }}

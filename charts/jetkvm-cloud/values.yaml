@@ -22,6 +22,9 @@ api:
     repository: ghcr.io/vvlasy/jetkvm-cloud-api
     # Defaults to Chart.appVersion
     tag: ""
+    # Optional "sha256:<hex>". When set the image is pulled by digest (repository:tag@digest),
+    # so a rebuilt tag can never leave an old image cached on a node.
+    digest: ""
     pullPolicy: IfNotPresent
   # Recreate: the API holds WebRTC signalling state and uses one DB; two pods at once gain nothing.
   strategy:
@@ -132,6 +135,8 @@ ui:
     repository: ghcr.io/vvlasy/jetkvm-cloud-ui
     # Matches the jetkvm/kvm release line your devices run
     tag: "0.5.9"
+    # Optional "sha256:<hex>", see api.image.digest
+    digest: ""
     pullPolicy: IfNotPresent
   strategy:
     type: RollingUpdate

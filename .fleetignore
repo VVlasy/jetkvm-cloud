@@ -1,0 +1,11 @@
+# Keep the Fleet bundle to the chart and its values files. Patterns match file and
+# directory names at any depth; "name/*" ignores a directory.
+.github/*
+build/*
+dist/*
+tests/*
+*.md
+*.sh
+*.tgz
+.gitignore
+.helmignore

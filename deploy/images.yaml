@@ -1,0 +1,13 @@
+# Images that are deployed. Written by the "Build and deploy" workflow after the
+# images pass CI and are pushed; do not edit by hand. Fleet applies the chart with
+# values-vvlasy.yaml and then this file, so the tags and digests here win.
+#
+# Last written by https://github.com/VVlasy/jetkvm-cloud/actions/runs/48990409082
+api:
+  image:
+    tag: "d08418e"
+    digest: sha256:486d3380ddebcbf62b82d47b36091952c7c0cdaa0138c46ffc40cf4377d52f7d
+ui:
+  image:
+    tag: "0.5.9"
+    digest: sha256:427b305ef0f7686622802cd783b9b8eee0e82918b60e302ad9c2cab1f98af169

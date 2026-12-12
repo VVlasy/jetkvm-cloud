@@ -46,7 +46,7 @@ spec:
       {{- end }}
       containers:
         - name: nginx
-          image: "{{ .Values.ui.image.repository }}:{{ .Values.ui.image.tag }}"
+          image: {{ include "jetkvm-cloud.ui.image" . | quote }}
           imagePullPolicy: {{ .Values.ui.image.pullPolicy }}
           env:
             - name: CLOUD_API_URL

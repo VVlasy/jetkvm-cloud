@@ -1,0 +1,214 @@
+# Invariants of the live release in namespace jetkvm (values-vvlasy.yaml + deploy/images.yaml).
+# Names, selectors and the volumeClaimTemplate are immutable or referenced by the adopted
+# resources; if one of these fails, a deploy would be rejected or would recreate things.
+suite: live release (values-vvlasy.yaml + deploy/images.yaml)
+release:
+  name: jetkvm
+  namespace: jetkvm
+values:
+  - ../../../values-vvlasy.yaml
+  - ../../../deploy/images.yaml
+tests:
+  - it: keeps the plain resource names the adopted objects use
+    templates:
+      - templates/api/deployment.yaml
+      - templates/api/service.yaml
+      - templates/api/ingress.yaml
+      - templates/api/configmap.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cloud-api
+
+  - it: keeps ui and postgres names
+    templates:
+      - templates/ui/deployment.yaml
+      - templates/ui/service.yaml
+      - templates/ui/ingress.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: cloud-ui
+
+  - it: keeps the postgres StatefulSet name and governing service
+    template: templates/postgres/statefulset.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: postgres
+      - equal:
+          path: spec.serviceName
+          value: postgres
+
+  - it: uses selector app=<name> only (selectors are immutable)
+    templates:
+      - templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app: cloud-api
+
+  - it: uses selector app=cloud-ui for the UI
+    template: templates/ui/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app: cloud-ui
+
+  - it: uses selector app=postgres for postgres
+    template: templates/postgres/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.selector.matchLabels
+          value:
+            app: postgres
+
+  - it: points services at the same pods
+    template: templates/postgres/service.yaml
+    asserts:
+      - equal:
+          path: spec.selector
+          value:
+            app: postgres
+      - equal:
+          path: spec.clusterIP
+          value: None
+
+  - it: keeps the volumeClaimTemplate exactly as the live StatefulSet (data, 5Gi, longhorn, RWO)
+    template: templates/postgres/statefulset.yaml
+    asserts:
+      - equal:
+          path: spec.volumeClaimTemplates
+          value:
+            - metadata:
+                name: data
+              spec:
+                accessModes: ["ReadWriteOnce"]
+                storageClassName: longhorn
+                resources:
+                  requests:
+                    storage: 5Gi
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0].name
+          value: data
+      - equal:
+          path: spec.persistentVolumeClaimRetentionPolicy
+          value:
+            whenDeleted: Retain
+            whenScaled: Retain
+
+  - it: renders no chart-managed Secret, so the hand-made cloud-api and postgres Secrets stay authoritative
+    templates:
+      - templates/api/secret.yaml
+      - templates/postgres/secret.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: loads the Secret first and the ConfigMap second, in the API and the migrate init container
+    template: templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].envFrom
+          value:
+            - secretRef:
+                name: cloud-api
+            - configMapRef:
+                name: cloud-api
+      - equal:
+          path: spec.template.spec.initContainers[0].envFrom
+          value:
+            - secretRef:
+                name: cloud-api
+            - configMapRef:
+                name: cloud-api
+
+  - it: runs prisma migrate deploy from the same image before the API starts
+    template: templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].command
+          value: ["npx", "prisma", "migrate", "deploy"]
+      # Exact tag/digest come from deploy/images.yaml, which CI rewrites on every build;
+      # the Fleet render step in ci.yml compares them with that file.
+      - matchRegex:
+          path: spec.template.spec.initContainers[0].image
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-api:[^@]+@sha256:[a-f0-9]{64}$
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-api:[^@]+@sha256:[a-f0-9]{64}$
+
+  - it: pins the UI image by digest from deploy/images.yaml
+    template: templates/ui/deployment.yaml
+    asserts:
+      - matchRegex:
+          path: spec.template.spec.containers[0].image
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-ui:[^@]+@sha256:[a-f0-9]{64}$
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLOUD_API_URL
+            value: https://api.jetkvm.vvlasy.cz
+
+  - it: keeps ALLOWED_IDENTITIES out of the ConfigMap (the Secret value must win)
+    template: templates/api/configmap.yaml
+    asserts:
+      - notExists:
+          path: data.ALLOWED_IDENTITIES
+
+  - it: sets the lowercase real-IP header and the public hostnames
+    template: templates/api/configmap.yaml
+    asserts:
+      - equal:
+          path: data.REAL_IP_HEADER
+          value: x-real-ip
+      - equal:
+          path: data.API_HOSTNAME
+          value: https://api.jetkvm.vvlasy.cz
+      - equal:
+          path: data.APP_HOSTNAME
+          value: https://jetkvm.vvlasy.cz
+      - equal:
+          path: data.CORS_ORIGINS
+          value: https://jetkvm.vvlasy.cz
+
+  - it: keeps the API on Recreate (one DB, WebRTC signalling state)
+    template: templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.strategy.type
+          value: Recreate
+
+  - it: routes api.jetkvm.vvlasy.cz through Traefik with TLS
+    template: templates/api/ingress.yaml
+    asserts:
+      - equal:
+          path: spec.ingressClassName
+          value: traefik
+      - equal:
+          path: spec.rules[0].host
+          value: api.jetkvm.vvlasy.cz
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service
+          value:
+            name: cloud-api
+            port:
+              number: 3000
+      - equal:
+          path: metadata.annotations["traefik.ingress.kubernetes.io/router.tls"]
+          value: "true"
+
+  - it: routes jetkvm.vvlasy.cz to the UI
+    template: templates/ui/ingress.yaml
+    asserts:
+      - equal:
+          path: spec.rules[0].host
+          value: jetkvm.vvlasy.cz
+      - equal:
+          path: spec.rules[0].http.paths[0].backend.service
+          value:
+            name: cloud-ui
+            port:
+              number: 80
