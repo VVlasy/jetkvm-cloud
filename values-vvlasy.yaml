@@ -46,7 +46,7 @@ ui:
   name: cloud-ui
   image:
     repository: ghcr.io/vvlasy/jetkvm-cloud-ui
-    tag: "0.5.10"
+    tag: "0.5.12"
   ingress:
     enabled: true
     className: traefik

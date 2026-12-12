@@ -60,7 +60,7 @@ Status: Rancher → Continuous Delivery → Git Repos, or `kubectl -n fleet-loca
 The previous manifests cloned upstream `main` and ran `npm install` on every pod start, on Node 21
 (EOL June 2024), and never ran Prisma migrations. Any restart was an unreviewed upgrade. Here the
 upstream ref is a build arg, the image is immutable, migrations run before the API starts, and the
-UI tracks the firmware release line (`release/0.5.10`).
+UI tracks the firmware release line (`release/0.5.12`).
 
 ## Local patches
 
@@ -85,8 +85,8 @@ docker build build/cloud-api -t ghcr.io/vvlasy/jetkvm-cloud-api:a96f7d4-p6b6c3a4
   --build-arg CLOUD_API_REF=a96f7d4706e75d557f7c5b383caa722e69ac77bb
 
 # cloud-ui, tracks the kvm release line your devices run
-docker build build/cloud-ui -t ghcr.io/vvlasy/jetkvm-cloud-ui:0.5.10 \
-  --build-arg KVM_REF=release/0.5.10
+docker build build/cloud-ui -t ghcr.io/vvlasy/jetkvm-cloud-ui:0.5.12 \
+  --build-arg KVM_REF=release/0.5.12
 ```
 
 Or run the `Build and deploy` workflow (`workflow_dispatch` takes the refs); it tests, pushes and
