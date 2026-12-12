@@ -1,0 +1,17 @@
+# Fleet bundle for the live install (GitRepo: deploy/fleet-gitrepo.yaml).
+# Fleet renders charts/jetkvm-cloud with values-vvlasy.yaml, then deploy/images.yaml
+# (image tags + digests written by the "Build and deploy" workflow), and upgrades the
+# existing Helm release `jetkvm` in namespace `jetkvm`. Equivalent manual command:
+#
+#   helm upgrade jetkvm charts/jetkvm-cloud -n jetkvm -f values-vvlasy.yaml -f deploy/images.yaml
+defaultNamespace: jetkvm
+helm:
+  releaseName: jetkvm
+  chart: ./charts/jetkvm-cloud
+  valuesFiles:
+    - values-vvlasy.yaml
+    - deploy/images.yaml
+  # Wait for the rollout (API migrations included) and roll back if it does not become ready.
+  timeoutSeconds: 600
+  atomic: true
+  maxHistory: 10

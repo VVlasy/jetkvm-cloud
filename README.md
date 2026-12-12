@@ -12,7 +12,48 @@ Upstream ships only a `compose.yaml`. This repo adds:
 | `charts/jetkvm-cloud/` | Helm chart |
 | `values-vvlasy.yaml` | Values matching the existing `jetkvm` namespace |
 | `adopt.sh` | Labels the hand-rolled resources so Helm takes them over |
-| `.github/workflows/build-images.yml` | Builds and pushes both images to ghcr.io |
+| `fleet.yaml`, `.fleetignore` | Fleet bundle: the chart + `values-vvlasy.yaml` + `deploy/images.yaml` |
+| `deploy/images.yaml` | Deployed image tags and digests, written by CI |
+| `deploy/fleet-gitrepo.yaml` | The Fleet GitRepo that watches `main` (applied once) |
+| `tests/` | bats tests for the UI start script, image smoke tests; chart tests in `charts/jetkvm-cloud/tests/` |
+| `.github/workflows/ci.yml` | Tests on every PR; with `publish` it also pushes the tested images |
+| `.github/workflows/build-images.yml` | "Build and deploy": CI with publish, then pins the digests on `main` |
+
+## Tests and deployment
+
+`CI` runs on every pull request and is the only gate Dependabot auto-merge waits for:
+
+- **chart**: `helm lint`, [helm-unittest](https://github.com/helm-unittest/helm-unittest) suites
+  (`charts/jetkvm-cloud/tests/`: the live release's names, selectors, PVC template, secret handling,
+  envFrom order, image pinning; and the chart defaults), `kubeconform -strict` on the live render,
+  on the defaults with every optional object, and on what `fleet test` renders from `fleet.yaml`.
+- **scripts**: shellcheck, and bats tests of `40-cloud-api-url.sh` under busybox sh as in the image.
+- **cloud-api**: builds the image, runs jetkvm/cloud-api's own vitest suite inside it against
+  PostgreSQL, then a smoke test run like the chart runs it (migrations twice, uid 1000, all caps
+  dropped): health, auth rejection, a DB-backed route, CORS.
+- **cloud-ui**: builds the image and checks URL substitution, SPA fallback, cache headers, and that
+  the container refuses to start without `CLOUD_API_URL`.
+
+Run locally: `helm unittest charts/jetkvm-cloud`, `bats tests/ui-entrypoint.bats`,
+`tests/smoke/cloud-ui.sh <image>`, `tests/smoke/cloud-api.sh <image>`,
+`tests/smoke/cloud-api-upstream-tests.sh <image>`.
+
+Deployment is GitOps through Rancher Fleet:
+
+1. A change to `build/**` lands on `main` (a push, or a Dependabot merge, after which the auto-merge
+   workflow dispatches "Build and deploy").
+2. "Build and deploy" runs all of `CI`, pushes the images that passed, and commits their tags and
+   digests to `deploy/images.yaml` on `main`.
+3. Fleet (GitRepo `fleet-local/jetkvm-cloud`) sees the commit and upgrades Helm release `jetkvm`
+   with `values-vvlasy.yaml` + `deploy/images.yaml`, waits up to 10 minutes and rolls back if the
+   pods do not become ready (`atomic`).
+
+Chart or `values-vvlasy.yaml` changes merged to `main` are applied by Fleet directly. Images are
+pulled by digest, so a rebuilt tag (e.g. a new Node base image under the same upstream commit)
+always reaches the pods. Do not edit `deploy/images.yaml` by hand; dispatch "Build and deploy".
+
+Pause deployments: `kubectl -n fleet-local patch gitrepo jetkvm-cloud --type merge -p '{"spec":{"paused":true}}'`.
+Status: Rancher → Continuous Delivery → Git Repos, or `kubectl -n fleet-local get gitrepo,bundle`.
 
 ## Why not the init-container clone
 
@@ -33,8 +74,8 @@ docker build build/cloud-ui -t ghcr.io/vvlasy/jetkvm-cloud-ui:0.5.9 \
   --build-arg KVM_REF=release/0.5.9
 ```
 
-Or push this repo to GitHub and run the `Build images` workflow (`workflow_dispatch` takes the refs).
-Make both packages visible to the cluster, or add an `imagePullSecrets` entry.
+Or run the `Build and deploy` workflow (`workflow_dispatch` takes the refs); it tests, pushes and
+deploys. Both packages are public, so the cluster pulls them without `imagePullSecrets`.
 
 The UI image bakes in a placeholder API URL; `/docker-entrypoint.d/40-cloud-api-url.sh` replaces it
 with `CLOUD_API_URL` at start, so one image serves any hostname. Pass `--build-arg VITE_CLOUD_API=…`
@@ -125,9 +166,10 @@ before the upgrade.
 
 ## Upgrading later
 
-- API: change `api.image.tag` (and build the image for the new `CLOUD_API_REF`). Migrations run
-  automatically.
-- UI: change `ui.image.tag` to the firmware release line you flash to devices.
+- API: change `CLOUD_API_REF` in `build/cloud-api/Dockerfile`. After merge, CI builds and tests the
+  image and `deploy/images.yaml` picks up the new tag and digest. Migrations run automatically.
+- UI: change `KVM_REF` in `build/cloud-ui/Dockerfile` to the firmware release line you flash to
+  devices. The `tag` values in `values-vvlasy.yaml` are overridden by `deploy/images.yaml`.
 - `CLOUD_ENABLE_VERSIONED_UI` (0.5.9+) lets one cloud UI serve several device versions from a CDN;
   it is off in this build, so keep UI and firmware on the same release line.
 

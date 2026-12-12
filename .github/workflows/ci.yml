@@ -1,0 +1,260 @@
+name: CI
+
+# Tests for everything this repo ships. Runs on every pull request (this is the
+# gate for Dependabot auto-merge) and is called by "Build and deploy" with
+# publish=true, which pushes the exact images that passed the smoke tests.
+#
+#   chart    helm lint, helm-unittest, kubeconform on the live render and on the
+#            Fleet bundle render
+#   scripts  shellcheck + bats tests of the UI start script (busybox sh, as in the image)
+#   images   build both images, run cloud-api's upstream test suite inside the image,
+#            smoke-test both containers; push only when publish=true
+
+on:
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      publish:
+        description: Push the tested images to ghcr.io
+        type: boolean
+        default: false
+      cloud_api_ref:
+        description: jetkvm/cloud-api ref (default = Dockerfile ARG)
+        type: string
+        default: ""
+      kvm_ref:
+        description: jetkvm/kvm ref for the UI (default = Dockerfile ARG)
+        type: string
+        default: ""
+    outputs:
+      api_tag:
+        value: ${{ jobs.cloud-api.outputs.tag }}
+      api_digest:
+        value: ${{ jobs.cloud-api.outputs.digest }}
+      ui_tag:
+        value: ${{ jobs.cloud-ui.outputs.tag }}
+      ui_digest:
+        value: ${{ jobs.cloud-ui.outputs.digest }}
+
+permissions:
+  contents: read
+
+env:
+  HELM_VERSION: v4.3.3
+  HELM_UNITTEST_VERSION: v1.3.0
+  KUBECONFORM_VERSION: v0.8.0
+  FLEET_VERSION: v0.15.4        # matches cattle-fleet-system on the cluster
+  KUBERNETES_VERSION: 1.33.13   # k3s on the cluster
+  BATS_IMAGE: bats/bats:1.14.0
+
+jobs:
+  chart:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/setup-helm@v5
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - name: Install helm-unittest, kubeconform, fleet CLI
+        run: |
+          set -euo pipefail
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION" --verify=false
+          mkdir -p "$RUNNER_TEMP/bin"
+          curl -fsSL "https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION/kubeconform-linux-amd64.tar.gz" \
+            | tar xz -C "$RUNNER_TEMP/bin" kubeconform
+          curl -fsSL -o "$RUNNER_TEMP/bin/fleet" "https://github.com/rancher/fleet/releases/download/$FLEET_VERSION/fleet-linux-amd64"
+          chmod +x "$RUNNER_TEMP/bin/fleet"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: helm lint
+        run: |
+          helm lint --strict charts/jetkvm-cloud -f values-vvlasy.yaml -f deploy/images.yaml
+          helm lint --strict charts/jetkvm-cloud \
+            --set api.secret.COOKIE_SECRET=x --set postgres.auth.password=x
+      - name: helm unittest
+        run: helm unittest --color charts/jetkvm-cloud
+      - name: kubeconform (live values)
+        run: |
+          set -euo pipefail
+          helm template jetkvm charts/jetkvm-cloud -n jetkvm -f values-vvlasy.yaml -f deploy/images.yaml \
+            | kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
+      - name: kubeconform (chart defaults, every optional object on)
+        run: |
+          set -euo pipefail
+          helm template rel charts/jetkvm-cloud -n ns \
+            --set api.secret.COOKIE_SECRET=x --set postgres.auth.password=x \
+            --set api.ingress.enabled=true --set ui.ingress.enabled=true \
+            --set-string ui.nginxConfig='server { listen 80; }' \
+            | kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION"
+      - name: Fleet bundle renders what Fleet will deploy
+        run: |
+          set -euo pipefail
+          fleet test -f fleet.yaml 2>/dev/null | sed '/^# Matched/d' > "$RUNNER_TEMP/fleet.yaml"
+          kubeconform -strict -summary -kubernetes-version "$KUBERNETES_VERSION" "$RUNNER_TEMP/fleet.yaml"
+          # Fleet must upgrade the existing release and use the pinned images.
+          grep -q 'app.kubernetes.io/instance: jetkvm' "$RUNNER_TEMP/fleet.yaml"
+          api=$(yq -r '.api.image | "ghcr.io/vvlasy/jetkvm-cloud-api:" + .tag + "@" + .digest' deploy/images.yaml)
+          ui=$(yq -r '.ui.image | "ghcr.io/vvlasy/jetkvm-cloud-ui:" + .tag + "@" + .digest' deploy/images.yaml)
+          test "$(grep -c "image: $api" "$RUNNER_TEMP/fleet.yaml")" -eq 2   # API + migrate init container
+          test "$(grep -c "image: $ui" "$RUNNER_TEMP/fleet.yaml")" -eq 1
+          for kind in Deployment StatefulSet Service Ingress ConfigMap; do
+            grep -q "^kind: $kind" "$RUNNER_TEMP/fleet.yaml" || { echo "::error::$kind missing from the Fleet render"; exit 1; }
+          done
+
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: shellcheck
+        run: shellcheck build/cloud-ui/40-cloud-api-url.sh adopt.sh tests/smoke/*.sh
+      - name: bats (busybox sh, as in nginx:alpine)
+        run: docker run --rm -v "$PWD:/code" -w /code "$BATS_IMAGE" --print-output-on-failure tests/ui-entrypoint.bats
+
+  cloud-api:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve ref and tag
+        id: ref
+        env:
+          INPUT_REF: ${{ inputs.cloud_api_ref }}
+        run: |
+          set -euo pipefail
+          ref="${INPUT_REF:-}"
+          if [ -z "$ref" ]; then
+            ref=$(sed -nE 's/^ARG CLOUD_API_REF=(.+)$/\1/p' build/cloud-api/Dockerfile)
+          fi
+          tag="${ref:0:7}"
+          # Patched builds get a suffix from the patch contents, so the tag never
+          # names an image that differs from plain upstream at that commit.
+          if ls build/cloud-api/patches/*.patch >/dev/null 2>&1; then
+            tag="${tag}-p$(cat build/cloud-api/patches/*.patch | sha256sum | cut -c1-7)"
+          fi
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "image=ghcr.io/$owner/jetkvm-cloud-api"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: build/cloud-api
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            CLOUD_API_REF=${{ steps.ref.outputs.ref }}
+          tags: |
+            ${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}
+            ${{ steps.ref.outputs.image }}:latest
+          cache-from: type=gha,scope=cloud-api
+          cache-to: type=gha,scope=cloud-api,mode=max
+      - name: Upstream test suite inside the image
+        run: tests/smoke/cloud-api-upstream-tests.sh "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
+      - name: Smoke test
+        run: tests/smoke/cloud-api.sh "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
+      - name: Container log
+        if: always()
+        run: cat "$RUNNER_TEMP/cloud-api.log" 2>/dev/null || true
+      - uses: docker/login-action@v4
+        if: inputs.publish
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image
+        id: push
+        if: inputs.publish
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          # Ask the registry, not the local store, which manifest the tag now names.
+          digest=$(docker buildx imagetools inspect --format '{{ .Manifest.Digest }}' "$IMAGE:$TAG")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the pushed digest ($digest)"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed $IMAGE:$TAG@$digest" >> "$GITHUB_STEP_SUMMARY"
+
+  cloud-ui:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      tag: ${{ steps.ref.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Resolve ref and tag
+        id: ref
+        env:
+          INPUT_REF: ${{ inputs.kvm_ref }}
+        run: |
+          set -euo pipefail
+          ref="${INPUT_REF:-}"
+          if [ -z "$ref" ]; then
+            ref=$(sed -nE 's/^ARG KVM_REF=(.+)$/\1/p' build/cloud-ui/Dockerfile)
+          fi
+          # release/0.5.9 -> 0.5.9 ; anything else -> first 7 chars
+          case "$ref" in
+            release/*) tag="${ref#release/}" ;;
+            *) tag="${ref:0:7}" ;;
+          esac
+          owner="${GITHUB_REPOSITORY_OWNER,,}"
+          {
+            echo "ref=$ref"
+            echo "tag=$tag"
+            echo "image=ghcr.io/$owner/jetkvm-cloud-ui"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-buildx-action@v4
+      - name: Build
+        uses: docker/build-push-action@v7
+        with:
+          context: build/cloud-ui
+          platforms: linux/amd64
+          load: true
+          push: false
+          build-args: |
+            KVM_REF=${{ steps.ref.outputs.ref }}
+          tags: |
+            ${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}
+            ${{ steps.ref.outputs.image }}:latest
+          cache-from: type=gha,scope=cloud-ui
+          cache-to: type=gha,scope=cloud-ui,mode=max
+      - name: Smoke test
+        run: tests/smoke/cloud-ui.sh "${{ steps.ref.outputs.image }}:${{ steps.ref.outputs.tag }}"
+      - name: Container log
+        if: always()
+        run: cat "$RUNNER_TEMP/cloud-ui.log" 2>/dev/null || true
+      - uses: docker/login-action@v4
+        if: inputs.publish
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push the tested image
+        id: push
+        if: inputs.publish
+        env:
+          IMAGE: ${{ steps.ref.outputs.image }}
+          TAG: ${{ steps.ref.outputs.tag }}
+        run: |
+          set -euo pipefail
+          docker push "$IMAGE:$TAG"
+          docker push "$IMAGE:latest"
+          # Ask the registry, not the local store, which manifest the tag now names.
+          digest=$(docker buildx imagetools inspect --format '{{ .Manifest.Digest }}' "$IMAGE:$TAG")
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::could not read the pushed digest ($digest)"; exit 1; }
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed $IMAGE:$TAG@$digest" >> "$GITHUB_STEP_SUMMARY"

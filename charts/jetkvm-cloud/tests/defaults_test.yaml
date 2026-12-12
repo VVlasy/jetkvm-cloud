@@ -1,0 +1,196 @@
+# Behaviour of the chart with its own defaults (fresh installs).
+suite: chart defaults
+release:
+  name: rel
+  namespace: ns
+set:
+  api.secret.COOKIE_SECRET: cookie
+  postgres.auth.password: "p@ss w/rd:#?"
+tests:
+  - it: prefixes component names with the release name
+    template: templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: metadata.name
+          value: rel-cloud-api
+
+  - it: builds DATABASE_URL from the in-chart postgres and URL-encodes the password
+    template: templates/api/secret.yaml
+    asserts:
+      - equal:
+          path: stringData.DATABASE_URL
+          value: postgres://jetkvm:p%40ss+w%2Frd%3A%23%3F@rel-postgres:5432/jetkvm?schema=public
+
+  - it: prefers an explicit DATABASE_URL
+    template: templates/api/secret.yaml
+    set:
+      api.secret.DATABASE_URL: postgres://u:p@db.example:5432/x
+    asserts:
+      - equal:
+          path: stringData.DATABASE_URL
+          value: postgres://u:p@db.example:5432/x
+
+  - it: fails without COOKIE_SECRET
+    template: templates/api/secret.yaml
+    set:
+      api.secret.COOKIE_SECRET: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: api.secret.COOKIE_SECRET is required
+
+  - it: fails without a postgres password
+    template: templates/postgres/secret.yaml
+    set:
+      postgres.auth.password: ""
+    asserts:
+      - failedTemplate:
+          errorMessage: postgres.auth.password is required when postgres.enabled=true and postgres.existingSecret is empty
+
+  - it: requires DATABASE_URL when postgres is external
+    template: templates/api/secret.yaml
+    set:
+      postgres.enabled: false
+    asserts:
+      - failedTemplate:
+          errorMessage: api.secret.DATABASE_URL is required when postgres.enabled=false or postgres.existingSecret is set
+
+  - it: renders no postgres objects when postgres is disabled
+    templates:
+      - templates/postgres/statefulset.yaml
+      - templates/postgres/service.yaml
+      - templates/postgres/secret.yaml
+    set:
+      postgres.enabled: false
+      api.secret.DATABASE_URL: postgres://u:p@db.example:5432/x
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: rolls the API pods when the chart-managed secret changes
+    template: templates/api/deployment.yaml
+    asserts:
+      - exists:
+          path: spec.template.metadata.annotations["checksum/secret"]
+      - exists:
+          path: spec.template.metadata.annotations["checksum/config"]
+
+  - it: does not checksum an external secret it cannot see
+    template: templates/api/deployment.yaml
+    set:
+      api.existingSecret: mine
+    asserts:
+      - notExists:
+          path: spec.template.metadata.annotations["checksum/secret"]
+      - equal:
+          path: spec.template.spec.containers[0].envFrom[0].secretRef.name
+          value: mine
+
+  - it: defaults the API image tag to the chart appVersion, without a digest
+    template: templates/api/deployment.yaml
+    chart:
+      appVersion: abc1234
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/vvlasy/jetkvm-cloud-api:abc1234
+
+  - it: appends a digest to the image reference
+    template: templates/api/deployment.yaml
+    set:
+      api.image.tag: abc1234
+      api.image.digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: ghcr.io/vvlasy/jetkvm-cloud-api:abc1234@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - equal:
+          path: spec.template.spec.initContainers[0].image
+          value: ghcr.io/vvlasy/jetkvm-cloud-api:abc1234@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+
+  - it: rejects a malformed digest
+    template: templates/ui/deployment.yaml
+    set:
+      ui.image.digest: "932ab27f"
+    asserts:
+      - failedTemplate:
+          errorPattern: ui.image.digest must look like sha256
+
+  - it: omits the migrate init container when migrations are disabled
+    template: templates/api/deployment.yaml
+    set:
+      api.migrations.enabled: false
+    asserts:
+      - notExists:
+          path: spec.template.spec.initContainers
+
+  - it: uses the configured PORT as the container port
+    template: templates/api/deployment.yaml
+    set:
+      api.config.PORT: "8080"
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].ports[0].containerPort
+          value: 8080
+
+  - it: gives the UI the API hostname when cloudApiUrl is empty
+    template: templates/ui/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLOUD_API_URL
+            value: https://api.jetkvm.example.com
+
+  - it: lets ui.cloudApiUrl override the API hostname
+    template: templates/ui/deployment.yaml
+    set:
+      ui.cloudApiUrl: https://other.example
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: CLOUD_API_URL
+            value: https://other.example
+
+  - it: mounts a custom nginx config and rolls on change
+    templates:
+      - templates/ui/deployment.yaml
+    set:
+      ui.nginxConfig: "server { listen 80; }"
+    asserts:
+      - equal:
+          path: spec.template.spec.volumes[0].configMap.name
+          value: rel-cloud-ui-nginx
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts[0]
+          value:
+            name: nginx-conf
+            mountPath: /etc/nginx/conf.d/default.conf
+            subPath: default.conf
+            readOnly: true
+      - exists:
+          path: spec.template.metadata.annotations["checksum/nginx-config"]
+
+  - it: renders no nginx ConfigMap by default
+    template: templates/ui/configmap.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: creates no ingresses unless enabled
+    templates:
+      - templates/api/ingress.yaml
+      - templates/ui/ingress.yaml
+    asserts:
+      - hasDocuments:
+          count: 0
+
+  - it: runs the API as non-root without privilege escalation
+    template: templates/api/deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.allowPrivilegeEscalation
+          value: false
