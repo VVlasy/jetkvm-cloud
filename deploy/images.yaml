@@ -2,12 +2,12 @@
 # images pass CI and are pushed; do not edit by hand. Fleet applies the chart with
 # values-vvlasy.yaml and then this file, so the tags and digests here win.
 #
-# Last written by https://github.com/VVlasy/jetkvm-cloud/actions/runs/48992365450
+# Last written by https://github.com/VVlasy/jetkvm-cloud/actions/runs/48993119220
 api:
   image:
     tag: "a96f7d4-p6b6c3a4"
     digest: sha256:b84f9c9d9e7e94bc69e66549cb3063718a6c6508476239ea150c2b43777c590d
 ui:
   image:
-    tag: "0.5.10"
-    digest: sha256:4c782893f7b089d5957e9d72302a883c3e2df11bc3a8a311260f2e6a8c60dffa
+    tag: "0.5.12"
+    digest: sha256:cf86a42b76d2897d64dce9876f32fa2ba3058f49a44365a1dc46879d55f14ffd
