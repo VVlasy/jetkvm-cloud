@@ -95,5 +95,5 @@ docker exec "$API" sh -c 'test "$(id -u)" = 1000' || fail "cloud-api: not runnin
 pass "compiled build runs as uid 1000"
 
 sleep 3
-docker inspect -f '{{.State.Running}}' "$API" | grep -q true || { docker logs "$API" >&2; fail "cloud-api exited after start"; }
+[ "$(docker inspect -f '{{.State.Running}}' "$API")" = true ] || { docker logs "$API" >&2; fail "cloud-api exited after start"; }
 pass "still running after the first release-sync tick"

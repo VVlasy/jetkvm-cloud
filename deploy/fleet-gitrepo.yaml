@@ -10,6 +10,6 @@ metadata:
 spec:
   repo: https://github.com/VVlasy/jetkvm-cloud
   branch: main
-  paths:
-    - /
+  # No `paths`: the default is the repo root, where fleet.yaml is. `paths: ["/"]`
+  # does not work (Fleet reports "no resource found at the following paths").
   pollingInterval: 1m

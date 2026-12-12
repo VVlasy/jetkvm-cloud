@@ -26,8 +26,11 @@ docker run -d --name "$NAME" --security-opt no-new-privileges \
 wait_http "$BASE/healthz" 30 || { docker logs "$NAME" >&2; fail "cloud-ui: /healthz never answered 200"; }
 pass "healthz answers 200"
 
-docker logs "$NAME" 2>&1 | grep -qF "cloud-ui: API URL set to $API_URL" \
-  || { docker logs "$NAME" >&2; fail "cloud-ui: start script did not report the API URL"; }
+# Read logs into a variable first: `docker logs | grep -q` under pipefail fails
+# whenever grep exits before docker logs finishes writing (SIGPIPE).
+logs=$(docker logs "$NAME" 2>&1)
+grep -qF "cloud-ui: API URL set to $API_URL" <<<"$logs" \
+  || { echo "$logs" >&2; fail "cloud-ui: start script did not report the API URL"; }
 pass "start script substituted the API URL (trailing slash stripped)"
 
 if docker exec "$NAME" grep -rlF "https://__JETKVM_CLOUD_API__" /usr/share/nginx/html; then
@@ -62,6 +65,7 @@ pass "hashed assets served with long-lived cache headers"
 if docker run --name "$NAME-nourl" "$IMAGE" >/dev/null 2>&1; then
   fail "cloud-ui: container started without CLOUD_API_URL"
 fi
-docker logs "$NAME-nourl" 2>&1 | grep -qF "CLOUD_API_URL is not set" \
+logs=$(docker logs "$NAME-nourl" 2>&1)
+grep -qF "CLOUD_API_URL is not set" <<<"$logs" \
   || fail "cloud-ui: no clear error when CLOUD_API_URL is missing"
 pass "refuses to start without CLOUD_API_URL"

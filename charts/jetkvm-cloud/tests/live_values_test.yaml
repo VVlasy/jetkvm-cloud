@@ -131,19 +131,21 @@ tests:
       - equal:
           path: spec.template.spec.initContainers[0].command
           value: ["npx", "prisma", "migrate", "deploy"]
-      - equal:
+      # Exact tag/digest come from deploy/images.yaml, which CI rewrites on every build;
+      # the Fleet render step in ci.yml compares them with that file.
+      - matchRegex:
           path: spec.template.spec.initContainers[0].image
-          value: ghcr.io/vvlasy/jetkvm-cloud-api:d08418e@sha256:932ab27ff555a1019d945feb112fa016f298ffcdfce80c7dfe1717803e0b6a89
-      - equal:
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-api:[^@]+@sha256:[a-f0-9]{64}$
+      - matchRegex:
           path: spec.template.spec.containers[0].image
-          value: ghcr.io/vvlasy/jetkvm-cloud-api:d08418e@sha256:932ab27ff555a1019d945feb112fa016f298ffcdfce80c7dfe1717803e0b6a89
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-api:[^@]+@sha256:[a-f0-9]{64}$
 
   - it: pins the UI image by digest from deploy/images.yaml
     template: templates/ui/deployment.yaml
     asserts:
-      - equal:
+      - matchRegex:
           path: spec.template.spec.containers[0].image
-          value: ghcr.io/vvlasy/jetkvm-cloud-ui:0.5.9@sha256:028a20922277f34efe1abfd402229e84780e82d9484abc78fbfae122aac58475
+          pattern: ^ghcr\.io/vvlasy/jetkvm-cloud-ui:[^@]+@sha256:[a-f0-9]{64}$
       - contains:
           path: spec.template.spec.containers[0].env
           content:
